@@ -1,0 +1,44 @@
+# VoiceType Configuration
+
+# Transcription API (OpenAI Whisper-compatible)
+api:
+  # Providers: openai, groq, deepseek, or any Whisper-compatible service
+  provider: groq
+  # API key (or set VOICETYPE_API_KEY environment variable)
+  api_key: ""
+  # Custom base URL (leave empty for default)
+  base_url: ""
+  # Model (Groq: whisper-large-v3, whisper-large-v3-turbo)
+  model: "whisper-large-v3-turbo"
+  # Language hint (e.g. zh, en, ja — leave empty for auto-detect)
+  language: "zh"
+  # Transcription prompt (list proper nouns to improve accuracy)
+  prompt: ""
+
+# Hotkey
+hotkey:
+  record: "fn"
+
+# AI correction (LLM post-processing: fix typos, add punctuation)
+correction:
+  enabled: true
+  # Uses the same API key and provider as transcription by default.
+  # Uncomment below to use a separate provider/key for correction:
+  # provider: openai
+  # api_key: ""
+  # base_url: ""
+  model: "moonshotai/kimi-k2-instruct"
+  # Custom system prompt (leave empty for default)
+  prompt: ""
+
+# Audio
+audio:
+  sample_rate: 16000
+  channels: 1
+  # Max recording duration in seconds (safety timeout)
+  max_duration: 30
+
+# Output
+output:
+  method: paste
+  sound: true
