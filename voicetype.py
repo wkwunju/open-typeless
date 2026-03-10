@@ -193,6 +193,14 @@ class AudioRecorder:
         total = sum(f.shape[0] for f in self.frames)
         return total / self.sample_rate
 
+    @property
+    def rms(self):
+        """RMS energy of recorded audio. Low value = silence/noise."""
+        if not self.frames:
+            return 0
+        audio = np.concatenate(self.frames, axis=0).astype(np.float64)
+        return np.sqrt(np.mean(audio ** 2))
+
 
 class Transcriber:
     def __init__(self, config):
@@ -374,14 +382,26 @@ class VoiceType:
                 self._record_timer = None
             threading.Thread(target=self._stop_and_process, daemon=True).start()
 
+    # Whisper hallucination phrases (generated from silence/noise)
+    _HALLUCINATIONS = [
+        "请不吝点赞", "订阅转发", "打赏支持", "谢谢观看", "感谢收看",
+        "字幕由", "字幕提供", "subtitle", "subscri", "thank you for watching",
+        "like and subscribe", "明镜与点点",
+    ]
+
     def _stop_and_process(self):
         try:
             self.recorder.stop()
             duration = self.recorder.duration
-            print(f" {duration:.1f}s")
+            rms = self.recorder.rms
+            print(f" {duration:.1f}s (rms={rms:.0f})")
 
             if duration < 0.3:
                 print("  [Too short, skipped]")
+                return
+
+            if rms < 150:
+                print("  [Too quiet, skipped]")
                 return
 
             wav_bytes = self.recorder.get_wav_bytes()
@@ -399,11 +419,22 @@ class VoiceType:
             print(" [Timeout]")
             self._on_fn_toggle()
 
+    def _is_hallucination(self, text):
+        """Check if transcription is a known Whisper hallucination."""
+        lower = text.lower()
+        for phrase in self._HALLUCINATIONS:
+            if phrase.lower() in lower:
+                return True
+        return False
+
     def _process(self, wav_bytes):
         self._status = "transcribing"
         print("  [Transcribing...]", end="", flush=True)
         text = self.transcriber.transcribe(wav_bytes)
         print(f" -> {text}")
+        if self._is_hallucination(text):
+            print("  [Hallucination filtered]")
+            return
         if self.corrector.enabled and text:
             self._status = "correcting"
             print("  [Correcting...]", end="", flush=True)
@@ -412,9 +443,10 @@ class VoiceType:
         self.outputter.output(text)
 
     def _event_callback(self, proxy, event_type, event, refcon):
-        """CGEventTap callback: only respond to physical Fn key (keycode 63)."""
+        """CGEventTap callback: Fn key (keycode 63) to toggle, Escape to stop."""
         keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
-        if keycode == 63:
+
+        if event_type == Quartz.kCGEventFlagsChanged and keycode == 63:
             flags = Quartz.CGEventGetFlags(event)
             fn_now = bool(flags & NX_SECONDARYFN)
             if fn_now and not self._fn_down:
@@ -422,6 +454,11 @@ class VoiceType:
                 self._fn_toggle_flag.set()
             elif not fn_now and self._fn_down:
                 self._fn_down = False
+        elif event_type == Quartz.kCGEventKeyDown and keycode == 53:
+            # Escape key — stop recording if active
+            if self.is_recording:
+                self._fn_toggle_flag.set()
+
         return event
 
     def _update_overlay(self):
@@ -447,7 +484,7 @@ class VoiceType:
         print("=" * 50)
         print("  VoiceType - Voice to Text")
         print("=" * 50)
-        print("  Hotkey: Fn (press to record, press again to stop)")
+        print("  Hotkey: Fn (toggle recording) / Esc (stop)")
         print(f"  API: {self.transcriber.api_url}")
         print(f"  Model: {self.transcriber.model}")
         if self.corrector.enabled:
@@ -455,8 +492,11 @@ class VoiceType:
         print("=" * 50)
         print("  Running... (Ctrl+C to quit)\n")
 
-        # CGEventTap for physical Fn key (keycode 63) only
-        mask = Quartz.CGEventMaskBit(Quartz.kCGEventFlagsChanged)
+        # CGEventTap: kCGEventFlagsChanged for Fn, kCGEventKeyDown for Escape
+        mask = (
+            Quartz.CGEventMaskBit(Quartz.kCGEventFlagsChanged)
+            | Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown)
+        )
         self._tap = Quartz.CGEventTapCreate(
             Quartz.kCGSessionEventTap,
             Quartz.kCGHeadInsertEventTap,
@@ -483,6 +523,7 @@ class VoiceType:
 
             if not Quartz.CGEventTapIsEnabled(self._tap):
                 Quartz.CGEventTapEnable(self._tap, True)
+                print("  [Event tap re-enabled]")
 
             self._update_overlay()
 
